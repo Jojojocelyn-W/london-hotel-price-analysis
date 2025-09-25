@@ -1,0 +1,752 @@
+---
+title: "Central London Hotel Price Analysis Report"
+author: "Jiaying Wang"
+date: "11/01/2025"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+library(RSelenium)
+library(rvest)
+library(xml2) 
+library(netstat) 
+library(tidyverse) 
+library(dplyr)
+library(stringr)
+```
+
+**Prompt: 2**
+
+**ChatGPT/AI disclosure statement:** I use AI mainly for debugging, during which AI suggested usage of new functions like findElements() and scrollTo().
+
+## 1. A concise and engaging introduction
+
+With the rise of internet technology and digital transformation, online travel agencies (OTAs) have become vital intermediaries in the hospitality industry. Beyond traditional star ratings, OTAs provide detailed hotel information, with online reviews serving as key indicators of perceived quality and value. Studies show that online reviews significantly influence travelers' booking decisions, price sensitivity, and willingness to pay.
+
+Given this context, this research aims to investigate the relationships between hotel room prices in Central London and various quality indicators, including traditional star ratings, contemporary quality signals, and other hotel characteristics, using data collected from Booking.com.
+
+This report gathers multiple data points, including hotel star ratings, specific ratings across six dimensions (Staff, Facilities, Cleanliness, Comfort, Value for Money, and Location), and the first ten pages of reviews for each hotel. This comprehensive dataset serves two purposes: first, to discern the relationship between price, star rating and average rating, and second, to analyze how consumer focus varies across different price segments, which can also provide potential explanatory insights for future quantitative price modeling studies (though not conducted in this report) examining the relationships between star ratings, various rating dimensions, and consumers' willingness to pay.
+
+## 2. Primary data - Hotel urls, names, prices & star ratings
+
+With no readily available API, I used RSelenium to collect hotel details' urls, names, prices and star ratings data from Booking.com for hotels in Central London. The data collection was performed using a combination of keyword searches and filter settings, focusing specifically on twin bedrooms for two adults, with breakfast included and free cancellation options. Prices were quoted in British pounds and included applicable taxes. These data points were collected as primary data since price and star rating are treated as the dependent variable and the independent variable, in potential price models.
+
+Check-in time is selected as February 22, 2025, strategically chosen to align with weekends, as weekend travel tends to be more prevalent than weekday travel. Public holidays and major events were avoided to minimize the influence of potential price discrimination and temporal price fluctuations.
+
+Since hotel data on Booking.com is publicly available, I reviewed their robots.txt file carefully to ensure compliance. I confirmed that my scraping activities did not violate any of the Disallow directives outlined in the file. Additionally, I adhered to ethical scraping practices by limiting the scraping rate to a slow, respectful pace. This approach aligns with the principles of ethical data collection and ensures compliance with Booking.com’s terms of use.
+
+First, open Booking.com page and remove the cookie banner.
+```{r open_booking_no_cookies, echo = TRUE}
+
+url <- "https://www.booking.com/index.html?aid=2369661&pagename=en-gb-booking-desktop&label=msn-YIuVPcf3bDSTaVyZP0hw6A-80401975799458%3Atikwd-80402149104167%3Aloc-188%3Aneo%3Amte%3Alp41471%3Adec%3Aqsbookings&utm_campaign=English_United_Kingdom+EN+GB&utm_medium=cpc&utm_source=bing&utm_term=YIuVPcf3bDSTaVyZP0hw6A&msclkid=70d58cd03efa118ef72bebaaf1bdf15a&utm_content=Booking+-+Desktop&lang=en-us&soz=1&lang_changed=1"
+
+# Start the Selenium server:
+rD <- rsDriver(browser=c("firefox"), verbose = F, port = netstat::free_port(random = TRUE), chromever = NULL) 
+driver <- rD$client # setting the driver client
+
+# Navigate to the selected URL address
+driver$navigate(url)
+Sys.sleep(4)
+
+# After opening a browser window (in Firefox) with the specified URL, first thing needs to do is to remove the cookie banner at the bottom.
+# Use a command to locate the button on the page
+accept_button <- driver$findElement(using = "xpath", value ='//*[@id="onetrust-accept-btn-handler"]') 
+# Click on the button:
+accept_button$clickElement()
+Sys.sleep(0.5)
+```
+
+Second, enter search terms such as location, date, and guest number (using the default options), then navigate to the new page.
+```{r web_search, echo = TRUE}
+
+## Location
+# Construct an XPath finding the location search bar on the page
+search_location_xpath <- '//*[@id=":rh:"]'
+
+# Using this XPath, find the node on the page
+search_location <- driver$findElement(using = 'xpath', value = search_location_xpath) 
+
+# Send London" to the search field
+search_location$sendKeysToElement(list("Central London"))
+
+Sys.sleep(0.5)
+
+## Check-in and check-out dates (22/02/2025 - 23/02/2025)
+# First, click the time box
+time_xpath <- '/html/body/div[3]/div[2]/div/form/div/div[2]/div'
+time <- driver$findElement(using="xpath", value=time_xpath)
+time$clickElement()
+Sys.sleep(0.5)
+
+# Using XPath selectors for the `aria-label` in the relevant date and click the revelant dates
+checkin_date <- driver$findElement(using = "xpath", value = '//span[@aria-label="22 February 2025"]')
+checkin_date$clickElement()
+Sys.sleep(0.5)
+
+checkout_date <- driver$findElement(using="xpath", value = '//span[@aria-label="23 February 2025"]')
+checkout_date$clickElement()
+Sys.sleep(0.5)
+
+## No. of the guest: The default option, "2 adults, 0 children, 1 room" is what I want. Therefore, no changes are needed, and proceed directly by clicking the search button.
+search_button <- driver$findElement(using = "xpath", value = '//button[@type="submit"]')
+search_button$clickElement()
+Sys.sleep(3)
+
+## Close the "sign in" window
+close_button <- driver$findElement(using = "xpath", value = '//button[@aria-label="Dismiss sign-in info."]')
+close_button$clickElement()
+Sys.sleep(0.5)
+```
+
+Apply filters: Twin beds, Hotels, Free cancellation, Breakfast included, 2-5 star rating.
+```{r filters, echo = TRUE}
+
+#Click the "Twin bed" box
+double_bed <- driver$findElement(using = "xpath", value = "(//div[text()='Twin beds'])[1]/parent::div/parent::div/parent::span/preceding-sibling::span[1]")
+double_bed$clickElement()
+Sys.sleep(0.5)
+
+#Click the "Hotels" box
+hotels <- driver$findElement(using = "xpath", value = "(//div[text()='Hotels'])[1]/parent::div/parent::div/parent::span/preceding-sibling::span[1]")
+hotels$clickElement()
+Sys.sleep(1)
+
+#Click the "Free cancellation" box
+free_cancellation <- driver$findElement(
+    using = "xpath",
+    value = "(//div[text()='Free cancellation'])[1]/parent::div/parent::div/parent::span/preceding-sibling::span[1]")
+free_cancellation$clickElement()
+Sys.sleep(1)
+
+#Click the "Breakfast Included" box
+breakfast_included <- driver$findElement(
+    using = "xpath",
+    value = "(//div[text()='Breakfast Included'])[1]/parent::div/parent::div/parent::span/preceding-sibling::span[1]")
+breakfast_included$clickElement()
+Sys.sleep(1)
+
+#Click the "2 stars" "3 stars" "4 stars" "5 stars" box (some non-hotel homestays may not be excluded by the previous "Hotels" filter, and clicking the star rating boxes can be further ensured)
+two_stars <- driver$findElement(
+    using = "xpath",
+    value = "(//div[text()='2 stars'])[1]/parent::div/parent::div/parent::div/parent::div/parent::span/preceding-sibling::span[1]")
+two_stars$clickElement()
+Sys.sleep(1)
+
+three_stars <- driver$findElement(
+    using = "xpath",
+    value = "(//div[text()='3 stars'])[1]/parent::div/parent::div/parent::div/parent::div/parent::span/preceding-sibling::span[1]")
+three_stars$clickElement()
+Sys.sleep(1)
+
+four_stars <- driver$findElement(
+    using = "xpath",
+    value = "(//div[text()='4 stars'])[1]/parent::div/parent::div/parent::div/parent::div/parent::span/preceding-sibling::span[1]")
+four_stars$clickElement()
+Sys.sleep(1)
+
+five_stars <- driver$findElement(
+    using = "xpath",
+    value = "(//div[text()='5 stars'])[1]/parent::div/parent::div/parent::div/parent::div/parent::span/preceding-sibling::span[1]")
+five_stars$clickElement()
+Sys.sleep(2)
+```
+
+Since a maximum of 25 hotels can be displayed initially on a page, click "Load more results" as often as possible until the load more results button no longer appears.
+```{r load_more, echo = TRUE}
+
+load_more_exists <- TRUE
+
+# Keep clicking the "Load more results" button until it no longer appears
+while (load_more_exists) {
+  #Scroll to the bottom of the page to see the Load more results button (I asked AI about scrollTo() function）
+  driver$executeScript("window.scrollTo(0, document.body.scrollHeight)")
+  Sys.sleep(2)
+  driver$executeScript("window.scrollTo(0, document.body.scrollHeight)")
+  Sys.sleep(2)
+  
+# Use findElements(), which returns a list of elements for later judgment (I discovered that even when an element cannot be located using findElement(), the returned list length is still 1, which does not align with the requirements of my subsequent conditional statement. When I was debugging and asked AI for alternative methods, it suggested using this function.)
+  more_results <- driver$findElements(using = "xpath", value = '//span[text()="Load more results"]')
+
+# Check the length of the elements to implement clicking the button when it exists, otherwise exiting the loop ()
+  if (length(more_results) > 0) {
+    more_results[[1]]$clickElement() # Click the first element in the elements list
+    Sys.sleep(2)
+    print("Clicked 'Load more results'.")
+  } else {
+    load_more_exists <- FALSE
+    print("Load more results button not found. Exiting loop.")
+  }
+}
+
+```
+I now have a complete hotel list webpage and need to scrape primary data: hotel URLs (for further scraping in Part 3), names, prices, and star ratings.
+```{r list_scrape, echo = TRUE}
+
+## Locate hotel URLs
+hotel_urls <- driver$findElements(using = "xpath", "//a[@data-testid='title-link']") %>% 
+  lapply(function(x) x$getElementAttribute("href")) %>% 
+  unlist()
+
+## Locate hotel names
+hotel_names <- driver$findElements(using = "xpath", '//div[@data-testid="title"]') %>% 
+  lapply(function(x) x$getElementText()) %>% 
+  unlist()
+
+## Locate hotel prices
+hotel_prices <- driver$findElements(using = "xpath", '//span[@data-testid="price-and-discounted-price"]') %>% 
+  lapply(function(x) x$getElementText()) %>% 
+  unlist()
+
+## Locate hotel star ratings
+#Locate all <div> elements containing star rating information using the specified XPath
+stars_divs <- driver$findElements(using = "xpath", '//div[@data-testid="rating-stars"]')
+# Retrieve the outer HTML source code for each located <div> element
+stars_divs_html <- sapply(stars_divs, function(element) element$getElementAttribute("outerHTML"))
+# Calculate the number of <span> tags within the HTML of each <div> element
+# (Each <span> tag represents one star in the rating)
+span_counts <- sapply(stars_divs_html, function(html) {
+  html %>%
+    read_html() %>%        
+    html_nodes("span") %>%  # Select all <span> nodes from the parsed HTML
+    length()                # Count the number of <span> tags
+})
+
+# Print the counts for debugging purposes
+print(paste("No. of hotel_urls:", length(hotel_urls)))     # Check the number of URLs
+print(paste("No. of hotel_names:",length(hotel_names)))    # Check the number of hotel names
+print(paste("No. of hotel_prices:",length(hotel_prices)))  # Check the number of prices
+print(paste("No. of span_counts:",length(span_counts)))    # Check the number of star ratings
+
+# Combine the extracted data into a data frame
+hotel_data <- data.frame(
+  Hotel_URL = hotel_urls,
+  Hotel_Name = hotel_names,
+  Price = hotel_prices,
+  Star_Ratings = span_counts
+)
+```
+
+## 3. Retrieving secondary data - Hotel ratings and 10 pages review texts
+
+In this part, I will navigate to each hotel to scrape customer ratings for different attributes. (Though Free Wifi ratings are on the webpage, they are excluded due to missing data for many hotels)
+
+Review texts from the first 10 pages for each hotel will also be extracted.
+
+Compliance with Booking.com’s crawl restrictions remains the same as in Part 2, with an added focus on avoiding collection of personally identifiable information (PII). 
+
+The process starts by creating empty columns in the dataframe for the extracted data, followed by implementing delay and rating extraction functions.
+```{r basic_functions_for_further_usage, echo = TRUE}
+
+# Add new columns to hotel_data to store all hotel ratings
+hotel_data$Staff <- NA
+hotel_data$Facilities <- NA
+hotel_data$Cleanliness <- NA
+hotel_data$Comfort <- NA
+hotel_data$Value_for_money <- NA
+hotel_data$Location <- NA
+
+# Create a function to wait for an element to load (wait when the network is unstable)
+wait_for_element <- function(driver, xpath, timeout = 8, interval = 1) {
+  start_time <- Sys.time()
+  
+  while (TRUE) {
+    # Check if timeout is exceeded
+    if (as.numeric(difftime(Sys.time(), start_time, units = "secs")) > timeout) {
+      # Return NULL if the element is not found within the timeout. 
+      return(NULL)
+    }
+    
+    # Try to locate the element
+    tryCatch({
+      element <- driver$findElement(using = "xpath", value = xpath)
+      # Return the element if found
+      return(element)
+    }, error = function(e) {
+      # If not found, wait for a while and retry
+      Sys.sleep(interval)
+    })
+  }
+}
+
+# Create a generic function to extract a specific rating value from the web page
+get_rating <- function(driver, rating_name, xpath, max_attempts = 3) {
+   # Try up to a specified number of attempts to locate and extract the rating
+  for (attempt in 1:max_attempts) {
+    # Wait for the rating element to load using the specified XPath
+    rating_element <- wait_for_element(driver, xpath)
+    # Check if the rating element was found
+    if (!is.null(rating_element)) {
+      tryCatch({
+        # Extract the inner text attribute of the element
+        text <- rating_element$getElementAttribute("innerText")
+        # If the text is not NULL and not empty, return the extracted text
+        if (!is.null(text) && nchar(trimws(text)) > 0) {
+          return(text)
+        }
+      }, error = function(e) {
+         # Print a warning message if an error occurs during the extraction
+        warning(paste("Attempt", attempt, "failed to get", rating_name, "rating:", e$message))
+      })
+    }
+    # Wait for a short period before retrying, if there are remaining attempts
+    if (attempt < max_attempts) {
+      Sys.sleep(2)
+    }
+  }
+  # Wait for a short period before retrying, if there are remaining attempts
+  return("NA")
+}
+```
+
+Then, iterate through hotel review pages, collecting ratings and review texts for each hotel.
+```{r extract_ratings_and_reviews, echo = TRUE}
+
+# Main loop: Iterate through the rows of hotel_data
+for (i in 1:nrow(hotel_data)) {
+  tryCatch({
+    # 1. Open the hotel's reviews page
+    driver$navigate(paste0(hotel_urls[i], "#tab-reviews"))
+    Sys.sleep(5)
+    
+    # 2. Extract ratings
+    # Define a list mapping rating names to their corresponding XPath expressions
+    ratings_config <- list(
+      Staff = list(
+        name = "Staff",
+        xpath = "(//span[text()='Staff'])[1]/parent::div/parent::div/parent::div/child::div[2]/child::div"
+      ),
+      Facilities = list(
+        name = "Facilities",
+        xpath = "(//span[text()='Facilities'])[4]/parent::div/parent::div/parent::div/child::div[2]"
+      ),
+      Cleanliness = list(
+        name = "Cleanliness",
+        xpath = "(//span[text()='Cleanliness'])[1]/parent::div/parent::div/parent::div/child::div[2]"
+      ),
+      Comfort = list(
+        name = "Comfort",
+        xpath = "(//span[text()='Comfort'])[1]/parent::div/parent::div/parent::div/child::div[2]"
+      ),
+      Value_for_money = list(
+        name = "Value for money",
+        xpath = "(//span[text()='Value for money'])[3]/parent::div/parent::div/parent::div/child::div[2]"
+      ),
+      Location = list(
+        name = "Location",
+        xpath = "(//span[text()='Location'])[1]/parent::div/parent::div/parent::div/child::div[2]"
+      )
+    )
+
+    # Function to extract all ratings for a specific hotel
+    extract_all_ratings <- function(driver, hotel_data, i) {
+       # Loop through all rating categories defined in the ratings configuration
+      for (rating in names(ratings_config)) {
+        # Use the get_rating function to extract the rating value for the current category
+        # and assign it to the corresponding column in the hotel_data for the given hotel (row i)
+        hotel_data[[rating]][i] <- get_rating(
+          driver,
+          ratings_config[[rating]]$name,
+          ratings_config[[rating]]$xpath
+        )
+        Sys.sleep(1)
+      }
+      return(hotel_data)
+    }
+    
+    hotel_data <- extract_all_ratings(driver, hotel_data, i)
+
+    # 3. Extract first 10 pages reviews
+    outdir <- "./reviews_data"
+    if (!dir.exists(outdir)) {
+     dir.create(outdir)
+    }
+    
+    #Use the hotel name as the filename for each hotel's corresponding review text file.
+    output_file <- file.path(outdir, paste0(hotel_data$Hotel_Name[i],".txt"))
+    file.create(output_file)
+    
+    # Initialize page counter
+    page_count <- 1
+    
+    while (page_count <= 10) {  # Limit to 10 pages
+      # Get all reviews on the current page
+      review_elements <- driver$findElements(using = "xpath", value = "//div[@aria-label='Review']")
+      num_reviews <- length(review_elements)
+      
+      outdir <- "./reviews_data"
+      
+      # Process reviews on the current page
+      for (j in 1:num_reviews) {
+        review_text <- review_elements[[j]]$getElementText()[[1]]
+        write(review_text, file = output_file, append = TRUE)
+        if (j < num_reviews) {
+          write("===================================", file = output_file, append = TRUE)
+        }
+      }
+      
+      # If already on the 10th page, exit loop
+      if (page_count == 10) {
+        print(paste("Hotel", i, "completed collecting reviews for 10 pages."))
+        break
+      }
+      
+      # Next page button clicking
+      tryCatch({ 
+       # Try to click next page button
+        next_page_button <- driver$findElement(using = "xpath", value = "//button[@aria-label='Next page']")
+        next_page_button$clickElement()
+        Sys.sleep(1)
+        page_count <- page_count + 1 # Increment page count only if click is successful
+      },error=function(e){
+        print(paste("Hotel", i, "No more pages at page",page_count,". Finish review collecting for this hotel"))
+        break
+      })
+
+    }
+    
+    print(paste("Completed data collection for hotel", i))
+    
+  }, error = function(e) {
+    print(paste("Error processing hotel", i, ":", e$message))
+  })
+}
+
+driver$close()
+rD$server$stop()
+
+```
+Selenium messages "Unable to locate element..." may occur due to unstable network loading. This issue is managed with the wait_for_element function. While initial errors may appear, the final dataset will be complete with no missing values.
+
+## 4. Tibble and transformations
+
+```{r construct_tibble, echo = TRUE}
+
+# Convert specific columns into numeric types
+hotel_tibble <- as_tibble(hotel_data)
+hotel_tibble <- hotel_tibble %>%
+  mutate(
+    Price = as.numeric(gsub(",", "", gsub("£", "", Price))), # Remove the pound sign, thousandth separator, and convert to a numeric type
+    Staff = as.numeric(unlist(Staff)),
+    Facilities = as.numeric(unlist(Facilities)),
+    Cleanliness = as.numeric(unlist(Cleanliness)),
+    Comfort = as.numeric(unlist(Comfort)),
+    Value_for_money = as.numeric(unlist(Value_for_money)),
+    Location = as.numeric(unlist(Location)),
+  )
+
+hotel_tibble
+```
+
+This tibble is tidy: (1) Each column represents a variable, such as Hotel_URL, Hotel_Name, Price, and Star_Ratings. (2) Each row represents a single hotel observation. (3) Each cell contains one value, with no nested structures.
+
+Next: 5 meaningful conversions.
+```{r conversions, echo = TRUE}
+# 1. Create a new column `Average_Rating` to calculate the average of all ratings (Staff, Facilities, Cleanliness, Comfort, Value_for_money, Location).
+# If any rating is missing, the average is set to NA.
+hotel_tibble <- hotel_tibble %>%
+  mutate(Average_Rating = if_else(rowSums(is.na(select(., Staff, Facilities, Cleanliness, Comfort, Value_for_money, Location))) > 0, NA_real_, rowMeans(select(., Staff, Facilities, Cleanliness, Comfort, Value_for_money, Location))))
+
+# 2. Calculate the average price for hotels based on star ratings
+average_price_by_star <- hotel_tibble %>%
+  group_by(Star_Ratings) %>%
+  summarise(avg_price = mean(Price, na.rm = TRUE))
+# Merge the average price back into the original tibble
+hotel_tibble <- hotel_tibble %>%
+  left_join(average_price_by_star, by = "Star_Ratings")
+  
+# 3. Mark high cost-performance hotels: Create a new variable `higher_cost_performance`.
+# Mark "Yes" if `Value_for_money` >= 8 and the price is below the average price of hotels with the same star rating; otherwise, mark "No".
+hotel_tibble <- hotel_tibble %>%
+  mutate(
+    higher_cost_performance = if_else(
+      Value_for_money >= 8 & Price < avg_price,
+      "Yes",
+      "No"
+    )
+  )
+
+# 4. Categorize prices into quantiles (for further usage in Section 5: Use the data)
+quantiles <- quantile(hotel_tibble$Price, probs = c(0.33, 0.66), na.rm = TRUE)
+
+# Create price categories
+hotel_tibble <- hotel_tibble %>%
+  mutate(
+    Price_Category = case_when(
+      Price < quantiles[1] ~ "Low",
+      Price < quantiles[2] ~ "Medium",
+      TRUE ~ "High"
+    )
+  )
+
+# 5. Identify potentially mispriced hotels:
+# Select hotels where the price category is "High" but the star rating is below 4,
+# or the price category is "Low" but the star rating is above 4.
+# These cases are labeled as `may_mispriced_hotels` to indicate potential mismatches without definitive judgment.
+may_mispriced_hotels <- hotel_tibble %>%
+  select(Hotel_Name, Price, Star_Ratings, Price_Category) %>%
+  filter(
+    (Price_Category == "High" & Star_Ratings < 4) |
+    (Price_Category == "Low" & Star_Ratings > 4)
+  )
+
+# Add a new column `mispricing_may_exist` to label these cases in the original tibble
+hotel_tibble <- hotel_tibble %>%
+  left_join(
+    may_mispriced_hotels %>%
+      mutate(
+        mispricing_may_exist = case_when(
+          Price_Category == "High" & Star_Ratings < 4 ~ "High Price, Low Stars",
+          Price_Category == "Low" & Star_Ratings > 4 ~ "Low Price, High Stars",
+          TRUE ~ NA_character_
+        )
+      ) %>%
+      select(Hotel_Name, mispricing_may_exist),
+    by = "Hotel_Name"
+  )
+
+```
+
+
+## 5. Use the data 
+
+Use Plotly package to create a scatter plot with:
+
+x-axis: Average ratings (mean of Staff, Facilities, Cleanliness, Comfort, Value_for_money, and Location)
+y-axis: Price per night for a twin bed room
+Colour coding: Star ratings
+
+```{r scatter_plot, echo = TRUE}
+library(plotly)
+
+fig <- plot_ly(
+  data = hotel_tibble,
+  x = ~Average_Rating, 
+  y = ~Price,
+  color = ~fct_relevel(
+    fct_recode(as.factor(Star_Ratings), 
+               "5 stars" = "5",
+               "4 stars" = "4",
+               "3 stars" = "3", 
+               "2 stars" = "2"), 
+    "5 stars", "4 stars", "3 stars", "2 stars" ),
+  colors = c("#BF00FF", "#FF0000", "#4CAF50", "#007FFF"),
+  text = ~Hotel_Name,
+  type = "scatter",
+  mode = "markers") %>% 
+  layout(
+  title = list(
+    text = "Hotel prices and average ratings scatter plot",
+    font = list(size = 20)  # Adjust the title font size
+  ),
+  xaxis = list(title = "Average ratings"),
+  yaxis = list(title = "Price/night in £ "),
+  legend = list(
+    traceorder = "normal",  # Show legend items in the order of factor levels
+    itemclick = "toggleothers",  # Allow toggling other categories by clicking on a legend item
+    itemsizing = "constant",  # Keep legend item size constant
+    title = list(text = "Hotel Star Ratings")  # Add text to the legend title
+  ),
+  margin = list(
+      t = 100,  # Increase top margin
+      b = 50,   # Increase bottom margin
+      l = 75,   # Increase left margin
+      r = 50    # Increase right margin
+    )
+  )
+
+fig
+```
+Based on the visualizations, we observe:
+
+1. The scatter plot shows an upward trend, indicating a positive correlation between average satisfaction and price. Further regression analysis could quantify this relationship.
+
+2. The vertical spread of different colors shows a positive correlation between star rating and price, especially for 5-star, 4-star, and 3-star hotels.
+
+3. The insights above suggest the potential for a hotel pricing model. Key predictors could include star rating and various satisfaction dimensions. Further regression analysis could quantify their impact on hotel prices.
+
+
+Next, I will clean the reviews text to create a corpus.
+```{r clean_texts, echo = TRUE}
+library(quanteda)
+
+# Process reviews
+file_paths <- list.files("reviews_data", pattern = "\\.txt$", full.names = TRUE) # List all .txt files in the "reviews_data" directory, including full paths
+all_reviews <- list() # Initialize an empty list to store all reviews
+
+for (file_path in file_paths) { # Loop through each file path
+  text <- readLines(file_path, warn = FALSE) # Read all lines from the file, suppressing warnings
+  text <- paste(text, collapse = "\n") # Collapse all lines into a single string, separated by newlines
+
+  # Split by review separator
+  reviews <- strsplit(text, "===================================")[[1]] # Split the text into individual reviews based on the separator
+  cleaned_reviews <- character() # Initialize an empty character vector to store cleaned reviews
+
+  # Process each review in this file
+  for (review in reviews) { # Loop through each review
+    if (nchar(trimws(review)) == 0) next # Skip empty reviews (after trimming whitespace)
+
+    # Find the position after score
+    score_match <- regexpr("Scored \\d+(\\.\\d+)?\\n\\d+(\\.\\d+)?\\n", review) # Find the position of "Scored" and the following score pattern
+    if (score_match != -1) { # Check if a score was found
+      start_pos <- score_match + attr(score_match, "match.length") # Calculate the starting position of the review text
+      review_content <- substr(review, start_pos, nchar(review)) # Extract the review content
+
+      # Find all possible end positions (Property response, Hotel response, Helpful, Continue reading)
+      end_positions <- c(
+        regexpr("Property response:", review_content),
+        regexpr("Hotel response:", review_content),
+        regexpr("Helpful", review_content),
+        regexpr("Continue reading", review_content)
+      )
+
+      # Find the first valid end position (the minimum positive position)
+      valid_positions <- end_positions[end_positions != -1] # Filter out invalid positions (-1)
+      end_pos <- if (length(valid_positions) > 0) min(valid_positions) else -1 # Find the minimum valid position or set to -1 if none found
+
+      if (end_pos != -1) { # If a valid end position was found
+        review_content <- substr(review_content, 1, end_pos - 1) # Extract the review content up to the end position
+      }
+
+      # Clean the extracted content (remove extra newlines and whitespace)
+      clean_text <- gsub("\\n+", " ", review_content) # Replace multiple newlines with single spaces
+      clean_text <- gsub("\\s+", " ", clean_text) # Replace multiple spaces with single spaces
+      clean_text <- trimws(clean_text) # Remove leading and trailing whitespace
+
+      cleaned_reviews <- c(cleaned_reviews, clean_text) # Add the cleaned review to the vector
+    }
+  }
+
+  all_reviews[[basename(file_path)]] <- cleaned_reviews # Store the cleaned reviews in the list, using the filename as the key
+}
+
+# Check the first five file cleanup results
+for(file_name in head(names(all_reviews), 5)) {
+  cat("\nFile:", file_name, "\n")
+  cat("Number of reviews:", length(all_reviews[[file_name]]), "\n")
+  cat("First 2 reviews:\n")
+  cat(paste(1:2, all_reviews[[file_name]][1:2], sep=": "), sep="\n")
+  cat("---------------------------------------\n")
+}
+
+```
+The following uses quanteda package to create a corpus from the cleaned review text.
+```{r creat_dfm, echo = TRUE}
+# Combine all reviews for each hotel into one text
+hotel_combined_reviews <- lapply(names(all_reviews), function(hotel_file) { 
+  reviews <- all_reviews[[hotel_file]] # Get the reviews for the current file
+  list(
+    hotel_name = tools::file_path_sans_ext(hotel_file), # Extract the hotel name from the filename (without extension)
+    text = paste(reviews, collapse = " ") # Combine all reviews into a single string, separated by spaces
+  )
+})
+
+# Create a character vector for corpus
+texts <- sapply(hotel_combined_reviews, function(x) x$text) # Extract the combined text for each hotel
+names(texts) <- sapply(hotel_combined_reviews, function(x) x$hotel_name) # Set the names of the text vector to the hotel names
+
+# Create corpus with metadata
+corpus_reviews <- corpus(texts) # Create a quanteda corpus from the combined texts
+docvars(corpus_reviews, "hotel_name") <- names(texts) # Add hotel names as document variables
+# Add Price_Category as document variables, matching by hotel name 
+docvars(corpus_reviews, "price_category") <- hotel_tibble$Price_Category[match(
+  docvars(corpus_reviews, "hotel_name"),
+  hotel_tibble$Hotel_Name)]
+
+# Function to create DFM with non-English words removed
+create_clean_dfm <- function(corp) { 
+  dfm(
+    tokens(
+      corp,
+      remove_punct = TRUE, # Remove punctuation
+      remove_numbers = TRUE, # Remove numbers
+      remove_symbols = TRUE, # Remove symbols
+      remove_separators = TRUE # Remove separators like newlines and tabs
+    ) %>%
+      tokens_remove(stopwords("en")) %>%  # Remove English stop words (the, a, an, etc.)
+      tokens_remove(pattern = "[^A-Za-z]", valuetype = "regex") # Remove non-English words (as some comments are not in English)
+  )
+}
+
+# Create overall DFM
+dfm_all <- create_clean_dfm(corpus_reviews)
+
+# Create DFMs by Price_Category
+dfm_by_price <- list()  # Initialize a list to store DFMs by price category
+
+# Loop through each price category (High, Medium, Low)
+for (category in unique(docvars(corpus_reviews, "price_category"))) {
+  dfm_by_price[[paste0("dfm_", tolower(category), "_price")]] <-
+    create_clean_dfm(corpus_reviews[docvars(corpus_reviews, "price_category") == category])
+}
+
+# Add overall DFM to the list
+dfm_by_price[["dfm_all"]] <- dfm_all
+
+dfm_by_price
+```
+
+Display top mentioned words according to different price ranges DFMs, so as to observe the varying consumer concerns for hotels in different price ranges.
+```{r}
+# Get top mentioned words in DFMs for different price categories
+# Create a function to extract and format top N frequent words
+get_top_words <- function(dfm, n = 20) {
+ top_words <- topfeatures(dfm, n = n)
+ # Convert to dataframe and add frequency
+ data.frame(
+   word = names(top_words),
+   frequency = as.numeric(top_words),
+   row.names = NULL
+ )
+}
+
+# Get top 20 words for each price category
+high_price_top <- get_top_words(dfm_by_price$dfm_high_price)
+medium_price_top <- get_top_words(dfm_by_price$dfm_medium_price)
+low_price_top <- get_top_words(dfm_by_price$dfm_low_price)
+
+# Create a comparison dataframe showing results side by side
+comparison <- data.frame(
+ rank = 1:20,
+ high_price = paste(high_price_top$word, "(", high_price_top$frequency, ")"),
+ medium_price = paste(medium_price_top$word, "(", medium_price_top$frequency, ")"),
+ low_price = paste(low_price_top$word, "(", low_price_top$frequency, ")")
+)
+
+# Print the comparison table
+print(comparison, row.names = FALSE)
+```
+
+## 6. Data and output storage
+```{r output, echo = TRUE}
+# Create an "outputs" directory if it doesn't exist
+dir.create("outputs", showWarnings = FALSE)
+
+# Save the tibble generated in section 4 as a CSV file
+write_csv(hotel_tibble, "outputs/hotel_tibble.csv")  # Save as a CSV file
+
+
+# Save the plotly figure generated in section 5 as an HTML file
+# Since plotly generates interactive plots, saving as HTML preserves interactivity
+library(htmlwidgets)
+htmlwidgets::saveWidget(
+    fig, 
+    "outputs/hotel_ratings_price_scatter.html",
+    selfcontained = TRUE  # Includes all dependencies in a single file
+)
+
+# Convert and save the DFM for each price category
+for (dfm_name in names(dfm_by_price)) {
+  # Convert the DFM to a data frame
+  dfm_df <- convert(dfm_by_price[[dfm_name]], to = "data.frame")
+  
+  # Add a document name column
+  dfm_df$document <- rownames(dfm_df)
+  
+  # Save as a CSV file, using the DFM name in the outputs directory
+  write.csv(dfm_df, 
+            file = file.path("outputs", paste0(dfm_name, ".csv")),
+            row.names = FALSE)
+}
+```
+
+
